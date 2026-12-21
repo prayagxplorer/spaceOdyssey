@@ -42,16 +42,24 @@ def propagate_pair_distance(sat: ObjectState, deb: ObjectState, dt_s: float) -> 
 
 
 def ternary_search_tca(sat: ObjectState, deb: ObjectState, lo_s: float, hi_s: float) -> tuple[float, float, np.ndarray]:
-    left = lo_s
-    right = hi_s
+    # Start the search from states already propagated to lo_s so each probe only
+    # integrates across the short bracket instead of from t=0.
+    sat_lo = adaptive_rk4_propagate(sat.r, sat.v, lo_s, include_j2=True)
+    deb_lo = adaptive_rk4_propagate(deb.r, deb.v, lo_s, include_j2=True)
+    sat_base = sat.clone()
+    deb_base = deb.clone()
+    sat_base.r, sat_base.v = sat_lo.r, sat_lo.v
+    deb_base.r, deb_base.v = deb_lo.r, deb_lo.v
+    left = 0.0
+    right = hi_s - lo_s
     best_distance = float("inf")
     best_time = left
     best_vector = np.zeros(3, dtype=float)
     for _ in range(20):
         m1 = left + (right - left) / 3.0
         m2 = right - (right - left) / 3.0
-        d1, v1 = propagate_pair_distance(sat, deb, m1)
-        d2, v2 = propagate_pair_distance(sat, deb, m2)
+        d1, v1 = propagate_pair_distance(sat_base, deb_base, m1)
+        d2, v2 = propagate_pair_distance(sat_base, deb_base, m2)
         if d1 < best_distance:
             best_distance, best_time, best_vector = d1, m1, v1
         if d2 < best_distance:
@@ -60,7 +68,7 @@ def ternary_search_tca(sat: ObjectState, deb: ObjectState, lo_s: float, hi_s: fl
             right = m2
         else:
             left = m1
-    return best_time, best_distance, best_vector
+    return lo_s + best_time, best_distance, best_vector
 
 
 def evaluate_candidate_pair(
@@ -73,8 +81,18 @@ def evaluate_candidate_pair(
     best_distance = float("inf")
     best_step = 0.0
     best_vector = np.zeros(3, dtype=float)
+    # March both objects forward one sample at a time (O(n)) rather than
+    # re-propagating from t=0 for every sample (O(n^2)).
+    sat_r, sat_v = sat.r.copy(), sat.v.copy()
+    deb_r, deb_v = deb.r.copy(), deb.v.copy()
     for step in range(0, time_window_seconds + sample_step_seconds, sample_step_seconds):
-        distance, rel = propagate_pair_distance(sat, deb, float(step))
+        if step > 0:
+            sat_next = adaptive_rk4_propagate(sat_r, sat_v, float(sample_step_seconds), include_j2=True)
+            deb_next = adaptive_rk4_propagate(deb_r, deb_v, float(sample_step_seconds), include_j2=True)
+            sat_r, sat_v = sat_next.r, sat_next.v
+            deb_r, deb_v = deb_next.r, deb_next.v
+        rel = deb_r - sat_r
+        distance = norm(rel)
         if distance < best_distance:
             best_distance = distance
             best_step = float(step)

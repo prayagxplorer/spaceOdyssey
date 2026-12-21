@@ -31,7 +31,7 @@ from backend.models.cdm import CDM
 from backend.models.satellite import INITIAL_FUEL_KG, Maneuver, ObjectState, ObjectType, SatelliteStatus
 from backend.physics.maneuver_calc import compute_evasion_burn, compute_recovery_burn
 from backend.physics.conjunction import run_conjunction_assessment
-from backend.physics.propagator import MU_EARTH, orbital_period_seconds
+from backend.physics.propagator import MU_EARTH, adaptive_rk4_propagate, orbital_period_seconds
 from backend.state.sim_state import GroundStation, sim_state
 
 
@@ -186,17 +186,28 @@ def seed_demo_scenarios() -> None:
         sat = sim_state.get_object(sat_id)
         if sat is None:
             continue
-        tca = sim_state.current_time + timezone_agnostic_seconds(900 + index * 360)
+        tca_seconds = 900 + index * 360
+        tca = sim_state.current_time + timezone_agnostic_seconds(tca_seconds)
+        miss_km = 0.04 + index * 0.015
+        # Build a real encounter: place the debris on a crossing track next to where the
+        # satellite will be at TCA, then propagate it backwards to the present.
+        sat_at_tca = adaptive_rk4_propagate(sat.r, sat.v, float(tca_seconds), include_j2=True)
+        radial_hat = sat_at_tca.r / np.linalg.norm(sat_at_tca.r)
+        normal_hat = np.cross(sat_at_tca.r, sat_at_tca.v)
+        normal_hat = normal_hat / np.linalg.norm(normal_hat)
+        deb_r_tca = sat_at_tca.r + radial_hat * miss_km
+        deb_v_tca = sat_at_tca.v + normal_hat * (0.3 + 0.1 * index)
+        deb_now = adaptive_rk4_propagate(deb_r_tca, deb_v_tca, -float(tca_seconds), include_j2=True)
         debris = ObjectState(
             id=f"DEB-DEMO-{index + 1:02d}",
             type=ObjectType.DEBRIS,
-            r=sat.r + offsets[index],
-            v=sat.v + np.array([0.0, -0.00008 * (index + 1), 0.00003 * index], dtype=float),
+            r=deb_now.r,
+            v=deb_now.v,
             mass_kg=8.0,
             fuel_kg=0.0,
             status=SatelliteStatus.NOMINAL,
-            nominal_slot_r=(sat.r + offsets[index]).copy(),
-            nominal_slot_v=sat.v.copy(),
+            nominal_slot_r=deb_now.r.copy(),
+            nominal_slot_v=deb_now.v.copy(),
             cooldown_until=None,
             last_updated=sim_state.current_time,
         )
@@ -205,7 +216,7 @@ def seed_demo_scenarios() -> None:
             sat_id=sat.id,
             deb_id=debris.id,
             tca=tca,
-            miss_distance_km=0.04 + index * 0.015,
+            miss_distance_km=miss_km,
             Pc=0.18 - index * 0.05,
             approach_vector=offsets[index] * 18.0,
             created_at=sim_state.current_time,

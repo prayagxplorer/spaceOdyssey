@@ -83,3 +83,34 @@ def test_kdtree_query_finds_neighbors():
 
 def test_collision_probability_decreases_with_distance():
     assert chan_collision_probability(0.05) > chan_collision_probability(1.0)
+
+
+def _run_demo(strip_burns: bool, steps: int = 8) -> list[dict]:
+    import asyncio
+
+    from backend import main
+    from backend.api.simulate import SimulationStepRequest, simulate_step
+    from backend.state.sim_state import sim_state
+
+    async def run() -> list[dict]:
+        sim_state.current_time = datetime.now(timezone.utc)
+        main.load_ground_stations()
+        main.seed_objects()
+        main.seed_demo_scenarios()
+        if strip_burns:
+            sim_state.get_object("SAT-Alpha-03").maneuver_queue.clear()
+        for _ in range(steps):
+            await simulate_step(SimulationStepRequest(step_seconds=120))
+        return [c for c in sim_state.collision_log if c["satellite_id"] == "SAT-Alpha-03"]
+
+    return asyncio.run(run())
+
+
+def test_demo_conjunction_is_avoided_by_scheduled_evasion():
+    assert _run_demo(strip_burns=False) == []
+
+
+def test_demo_conjunction_collides_without_evasion():
+    collisions = _run_demo(strip_burns=True)
+    assert len(collisions) == 1
+    assert collisions[0]["debris_id"] == "DEB-DEMO-01"

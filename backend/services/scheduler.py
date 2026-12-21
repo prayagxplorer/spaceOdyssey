@@ -83,18 +83,22 @@ def execute_due_maneuvers(sim_state: SimState, window_start: datetime, window_en
     executed = 0
     cumulative_delta_v = 0.0
     for sat in sim_state.get_satellites():
-        due = [m for m in sat.maneuver_queue if window_start <= m.burn_time <= window_end]
-        remaining = [m for m in sat.maneuver_queue if m not in due]
+        # Overdue burns (e.g. ones deferred by cooldown) are picked up in the next window.
+        due = [m for m in sat.maneuver_queue if m.burn_time <= window_end]
+        remaining = [m for m in sat.maneuver_queue if m.burn_time > window_end]
         for maneuver in sorted(due, key=lambda m: m.burn_time):
-            if sat.cooldown_until and maneuver.burn_time < sat.cooldown_until:
+            fire_time = max(maneuver.burn_time, window_start)
+            if sat.cooldown_until and fire_time < sat.cooldown_until:
                 remaining.append(maneuver)
                 continue
-            sat.last_burn_time = maneuver.burn_time
+            sat.last_burn_time = fire_time
             fuel_used = sat.apply_delta_v(maneuver.delta_v_eci_km_s)
-            sat.cooldown_until = maneuver.burn_time + timedelta(seconds=600)
+            sat.cooldown_until = fire_time + timedelta(seconds=600)
             cumulative_delta_v += delta_v_magnitude_mps(maneuver.delta_v_eci_km_s)
             if maneuver.maneuver_type == "EVASION":
                 sat.status = SatelliteStatus.EVADING
+            elif maneuver.maneuver_type == "RECOVERY" and sat.status == SatelliteStatus.EVADING:
+                sat.status = SatelliteStatus.RECOVERING
             sim_state.log_maneuver(
                 {
                     "event": "executed",

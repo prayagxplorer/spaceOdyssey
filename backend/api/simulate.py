@@ -8,7 +8,7 @@ Physical assumptions: Propagation in substeps <= 60 s, impulsive maneuvers, poin
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -25,10 +25,18 @@ router = APIRouter(tags=["simulate"])
 FAST_CA_WINDOW_SECONDS = 2 * 3600
 FAST_CA_STEP_SECONDS = 60
 FAST_CA_MAX_CANDIDATES = 120
+COLLISION_THRESHOLD_KM = 0.1
 
 
 class SimulationStepRequest(BaseModel):
     step_seconds: int
+
+
+def _fires_before(sat, burn_time: datetime, tca: datetime) -> bool:
+    fire_time = max(burn_time, sim_state.current_time)
+    if sat.cooldown_until and fire_time < sat.cooldown_until:
+        return False
+    return fire_time <= tca
 
 
 @router.post("/api/simulate/step")
@@ -74,22 +82,35 @@ async def simulate_step(payload: SimulationStepRequest) -> dict[str, int | str]:
         for sat in sim_state.get_satellites():
             evaluate_station_keeping(sim_state, sat)
             maybe_trigger_eol(sim_state, sat)
+        # A CDM is only a warning. It becomes a collision once the encounter is
+        # inside the next propagation chunk and no queued burn fires before TCA.
+        horizon = sim_state.current_time + timedelta(seconds=FAST_CA_STEP_SECONDS)
+        already_logged = {(entry["satellite_id"], entry["debris_id"]) for entry in sim_state.collision_log}
         for cdm in cdms:
-            if cdm.miss_distance_km < 0.1:
-                sat = sim_state.get_object(cdm.sat_id)
-                deb = sim_state.get_object(cdm.deb_id)
-                if sat and deb:
-                    sat.collision_count += 1
-                    sat.status = SatelliteStatus.COLLIDED
-                    sim_state.log_collision(
-                        {
-                            "satellite_id": sat.id,
-                            "debris_id": deb.id,
-                            "timestamp": sim_state.current_time.isoformat(),
-                            "miss_distance_km": cdm.miss_distance_km,
-                        }
-                    )
-                    collisions_detected += 1
+            if cdm.miss_distance_km >= COLLISION_THRESHOLD_KM or cdm.tca > horizon:
+                continue
+            if (cdm.sat_id, cdm.deb_id) in already_logged:
+                continue
+            sat = sim_state.get_object(cdm.sat_id)
+            deb = sim_state.get_object(cdm.deb_id)
+            if sat is None or deb is None:
+                continue
+            if any(_fires_before(sat, m.burn_time, cdm.tca) for m in sat.maneuver_queue):
+                continue
+            sat.collision_count += 1
+            sat.status = SatelliteStatus.COLLIDED
+            sim_state.log_collision(
+                {
+                    "satellite_id": sat.id,
+                    "debris_id": deb.id,
+                    "timestamp": cdm.tca.isoformat(),
+                    "miss_distance_km": cdm.miss_distance_km,
+                }
+            )
+            already_logged.add((sat.id, deb.id))
+            collisions_detected += 1
+        # Demo CDMs are seeded once at startup; drop them after their TCA passes.
+        sim_state.demo_cdms = [cdm for cdm in sim_state.demo_cdms if cdm.tca > sim_state.current_time]
         remaining -= chunk
     sim_state.log_event(
         "INFO",

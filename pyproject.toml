@@ -1,0 +1,17 @@
+[project]
+name = "space-odyssey-acm"
+version = "1.0.0"
+description = "Autonomous Constellation Manager: orbital collision-avoidance simulator with a live dashboard"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "numpy",
+    "scipy",
+    "pydantic",
+    "python-dateutil",
+    "aiofiles",
+]
+
+[tool.vercel]
+entrypoint = "backend.main:app"
